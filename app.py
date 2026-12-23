@@ -27,7 +27,7 @@ DB = os.environ.get("DB_PATH") or os.path.join(APP_DIR, "orders.db")
 REPORTS = os.environ.get("REPORTS_DIR") or os.path.join(APP_DIR, "reports")
 os.makedirs(REPORTS, exist_ok=True)
 
-VERSION = "v114"                           # маркер сборки -> видно в /health, чтобы убедиться что задеплоен свежий код
+VERSION = "v115"                           # маркер сборки -> видно в /health, чтобы убедиться что задеплоен свежий код
 TERMINAL = os.environ.get("TBANK_TERMINAL", "1782125233968DEMO").strip()  # .strip() — от случайных пробелов/переноса при вставке
 PRICE = int(os.environ.get("PRICE_RUB", "1290"))
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000").strip().rstrip("/")
@@ -279,6 +279,32 @@ def send_report_email(to, pdf_path, brand):
             s.login(os.environ["SMTP_USER"], os.environ["SMTP_PASS"]); s.send_message(msg)
     print("[mail] отправлено на", to)
 
+LEAD_NOTIFY_EMAIL = (os.environ.get("LEAD_NOTIFY_EMAIL") or "ak@ascendbrand.ru").strip()   # копия заявок на почту
+
+def send_lead_notify_email(subject, text):
+    """Копия новой заявки на почту Анны. Ошибка почты не должна мешать заявке и Telegram."""
+    host = os.environ.get("SMTP_HOST")
+    if not host:
+        print("[lead-mail] SMTP не настроен, копия заявки не отправлена"); return False
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = os.environ.get("MAIL_FROM", os.environ.get("SMTP_USER"))
+        msg["To"] = LEAD_NOTIFY_EMAIL
+        msg.set_content(text)
+        port = int(os.environ.get("SMTP_PORT", "465"))
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=30, context=ssl.create_default_context()) as s:
+                s.login(os.environ["SMTP_USER"], os.environ["SMTP_PASS"]); refused = s.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=30) as s:
+                s.starttls(context=ssl.create_default_context())
+                s.login(os.environ["SMTP_USER"], os.environ["SMTP_PASS"]); refused = s.send_message(msg)
+        print("[lead-mail] отправлено на", LEAD_NOTIFY_EMAIL, "отказано:", refused)
+        return not refused
+    except Exception as e:
+        print("[lead-mail] ошибка:", e); return False
+
 # ───────────────────────── Telegram-доставка ─────────────────────────
 def _tg(method, data=None, files=None):
     url = f"https://api.telegram.org/bot{tg_token()}/{method}"
@@ -339,6 +365,11 @@ def _accept_lead(chat_id, o, uname="", name=""):
     admin_notify("🆕 Новая заявка с сайта\nЗаказ: " + str(o["id"]) +
                  f"\nСайт: {o['site']}\nНиша: {o['niche']}\nГород: {o['city'] or '—'}"
                  f"\nE-mail: {o['email']}\nКонтакт: {contact} · chat_id {chat_id}")
+    # копия заявки на почту Анны (Telegram остаётся основным уведомлением)
+    text = ("Новая заявка на GEO-аудит с сайта annakurbatova.ru\n\nЗаказ: " + str(o["id"]) +
+            f"\nСайт: {o['site']}\nНиша: {o['niche']}\nГород: {o['city'] or '—'}\nE-mail: {o['email']}"
+            f"\nКонтакт: {contact} · chat_id {chat_id}")
+    threading.Thread(target=send_lead_notify_email, args=("Новая заявка на GEO-аудит с сайта", text), daemon=True).start()
     tg_send_message(chat_id, "Ваша заявка принята, в ближайшее время свяжусь с вами.")
 
 def _send_feedback_request(chat_id, oid):
@@ -1414,6 +1445,9 @@ def health():
         "telegram_set": bool(tg_token()),
         "base_url_https": (BASE_URL or "").startswith("https://"),
         "test_mode_off": os.environ.get("TEST_MODE") != "1",
+        "smtp_set": bool(os.environ.get("SMTP_HOST") and os.environ.get("SMTP_USER") and os.environ.get("SMTP_PASS")),
+        "mail_from": os.environ.get("MAIL_FROM") or os.environ.get("SMTP_USER") or "",
+        "lead_notify_email": LEAD_NOTIFY_EMAIL,
     }
     return jsonify(ok=True, version=VERSION, terminal=TERMINAL, price=PRICE, base_url=BASE_URL,
                    notify_url=f"{BASE_URL}/tbank/notify", test_mode=os.environ.get("TEST_MODE") == "1",
